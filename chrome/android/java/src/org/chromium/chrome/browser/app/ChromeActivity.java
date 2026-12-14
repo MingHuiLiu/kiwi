@@ -101,7 +101,9 @@ import org.chromium.chrome.browser.dependency_injection.ModuleFactoryOverrides;
 import org.chromium.chrome.browser.device.DeviceClassManager;
 import org.chromium.chrome.browser.PersonalizeResults;
 import org.chromium.chrome.browser.FixDevToolsWindow;
+import org.chromium.chrome.browser.dom_distiller.DomDistillerTabUtils;
 import org.chromium.chrome.browser.dom_distiller.DomDistillerUIUtils;
+import org.chromium.chrome.browser.dom_distiller.ReaderModeManager;
 import org.chromium.chrome.browser.download.DownloadManagerService;
 import org.chromium.chrome.browser.download.DownloadUtils;
 import org.chromium.chrome.browser.download.items.OfflineContentAggregatorNotificationBridgeUiFactory;
@@ -2786,6 +2788,20 @@ public abstract class ChromeActivity<C extends ChromeActivityComponent>
                         HelpAndFeedbackLauncherImpl.getInstance());
             }
 
+            return true;
+        }
+
+        if (id == R.id.reader_mode_id) {
+            if (currentTab == null || currentTab.getWebContents() == null) return true;
+
+            ReaderModeManager readerModeManager = currentTab.getUserDataHost()
+                    .getUserData(ReaderModeManager.USER_DATA_KEY);
+            if (readerModeManager != null) {
+                readerModeManager.activateReaderMode();
+            } else {
+                DomDistillerTabUtils.distillCurrentPageAndView(currentTab.getWebContents());
+            }
+            RecordUserAction.record("MobileMenuReaderMode");
             return true;
         }
 
