@@ -144,6 +144,10 @@
             android:icon="@drawable/ic_image_descriptions"/>
         <item android:id="@id/divider_line_id"
             android:title="@null" />
+        <item android:id="@+id/reader_mode_id"
+            android:title="@string/menu_reader_mode_open"
+            android:icon="@drawable/reader_mode_prefs_icon"
+            android:visible="false" />
         <item android:id="@+id/reader_mode_prefs_id"
             android:title="@string/menu_reader_mode_prefs"
             android:icon="@drawable/reader_mode_prefs_icon" />
