@@ -12,7 +12,6 @@ import android.os.Bundle;
 import androidx.annotation.Nullable;
 
 import org.chromium.base.ApplicationStatus;
-import org.chromium.base.CommandLine;
 import org.chromium.base.library_loader.LibraryLoader;
 import org.chromium.chrome.browser.app.notifications.ContextualNotificationPermissionRequesterImpl;
 import org.chromium.chrome.browser.background_task_scheduler.ChromeBackgroundTaskFactory;
@@ -24,7 +23,6 @@ import org.chromium.chrome.browser.dependency_injection.ChromeAppModule;
 import org.chromium.chrome.browser.dependency_injection.DaggerChromeAppComponent;
 import org.chromium.chrome.browser.dependency_injection.ModuleFactoryOverrides;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.fonts.FontPreloader;
 import org.chromium.chrome.browser.night_mode.SystemNightModeMonitor;
 import org.chromium.chrome.browser.profiles.ProfileResolver;
@@ -68,12 +66,6 @@ public class ChromeApplicationImpl extends SplitCompatApplication.Impl {
         }
 
         if (SplitCompatApplication.isBrowserProcess()) {
-            // Enable Chromium's built-in article extraction and reader-mode heuristics.
-            // This switch lets TabHelpers attach ReaderModeManager to each new tab.
-            if (!CommandLine.getInstance().hasSwitch(ChromeSwitches.ENABLE_DOM_DISTILLER)) {
-                CommandLine.getInstance().appendSwitch(ChromeSwitches.ENABLE_DOM_DISTILLER);
-            }
-
             FontPreloader.getInstance().load(getApplication());
 
             // Only load the native library early for bundle builds since some tests use the
