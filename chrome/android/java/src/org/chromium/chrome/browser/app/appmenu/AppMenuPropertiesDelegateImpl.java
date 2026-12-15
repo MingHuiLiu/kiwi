@@ -756,9 +756,9 @@ public class AppMenuPropertiesDelegateImpl implements AppMenuPropertiesDelegate 
         for (int i = 0; i < menu.size(); ++i) {
             MenuItem item = menu.getItem(i);
             if (!shouldShowIconBeforeItem()) {
-                // Remove icons for menu items except the reader mode prefs and the update menu
-                // item.
-                if (item.getItemId() != R.id.reader_mode_prefs_id
+                // Keep icons for both reader-mode actions and the update menu item.
+                if (item.getItemId() != R.id.reader_mode_id
+                        && item.getItemId() != R.id.reader_mode_prefs_id
                         && item.getItemId() != R.id.update_menu_id) {
                     item.setIcon(null);
                 }
