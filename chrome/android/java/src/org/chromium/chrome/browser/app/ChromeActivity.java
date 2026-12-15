@@ -470,9 +470,9 @@ public abstract class ChromeActivity<C extends ChromeActivityComponent>
     public void performPreInflationStartup() {
         // SplitCompatApplication has initialized CommandLine by this point. Enable article
         // extraction before the root UI and any tab helpers are initialized.
-        CommandLine commandLine = CommandLine.getInstance();
-        if (!commandLine.hasSwitch(ChromeSwitches.ENABLE_DOM_DISTILLER)) {
-            commandLine.appendSwitch(ChromeSwitches.ENABLE_DOM_DISTILLER);
+        CommandLine readerModeCommandLine = CommandLine.getInstance();
+        if (!readerModeCommandLine.hasSwitch(ChromeSwitches.ENABLE_DOM_DISTILLER)) {
+            readerModeCommandLine.appendSwitch(ChromeSwitches.ENABLE_DOM_DISTILLER);
         }
 
         setupUnownedUserDataSuppliers();
