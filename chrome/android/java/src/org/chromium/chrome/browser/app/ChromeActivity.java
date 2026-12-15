@@ -1418,6 +1418,19 @@ public abstract class ChromeActivity<C extends ChromeActivityComponent>
         RecordHistogram.recordTimesHistogram("MobileStartup.IntentToCreationTime", timeMs);
     }
 
+    /**
+     * Enable Chromium's built-in article extraction before any browser tabs initialize their
+     * reader-mode helpers. SplitCompatApplication initializes the command line before this hook.
+     */
+    @Override
+    public void performPreInflationStartup() {
+        CommandLine commandLine = CommandLine.getInstance();
+        if (!commandLine.hasSwitch(ChromeSwitches.ENABLE_DOM_DISTILLER)) {
+            commandLine.appendSwitch(ChromeSwitches.ENABLE_DOM_DISTILLER);
+        }
+        super.performPreInflationStartup();
+    }
+
     @Override
     public void onStart() {
         // Sometimes mCompositorViewHolder is null, see crbug.com/1057613.
