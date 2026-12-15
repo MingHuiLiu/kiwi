@@ -468,6 +468,13 @@ public abstract class ChromeActivity<C extends ChromeActivityComponent>
 
     @Override
     public void performPreInflationStartup() {
+        // SplitCompatApplication has initialized CommandLine by this point. Enable article
+        // extraction before the root UI and any tab helpers are initialized.
+        CommandLine commandLine = CommandLine.getInstance();
+        if (!commandLine.hasSwitch(ChromeSwitches.ENABLE_DOM_DISTILLER)) {
+            commandLine.appendSwitch(ChromeSwitches.ENABLE_DOM_DISTILLER);
+        }
+
         setupUnownedUserDataSuppliers();
 
         // Ensure that mConfig is initialized before tablet mode changes.
@@ -1416,19 +1423,6 @@ public abstract class ChromeActivity<C extends ChromeActivityComponent>
     @CallSuper
     protected void recordIntentToCreationTime(long timeMs) {
         RecordHistogram.recordTimesHistogram("MobileStartup.IntentToCreationTime", timeMs);
-    }
-
-    /**
-     * Enable Chromium's built-in article extraction before any browser tabs initialize their
-     * reader-mode helpers. SplitCompatApplication initializes the command line before this hook.
-     */
-    @Override
-    public void performPreInflationStartup() {
-        CommandLine commandLine = CommandLine.getInstance();
-        if (!commandLine.hasSwitch(ChromeSwitches.ENABLE_DOM_DISTILLER)) {
-            commandLine.appendSwitch(ChromeSwitches.ENABLE_DOM_DISTILLER);
-        }
-        super.performPreInflationStartup();
     }
 
     @Override
