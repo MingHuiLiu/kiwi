@@ -58,6 +58,12 @@ jobs:
           git fetch https://chromium.googlesource.com/chromium/src.git 105.0.5195.24
           git checkout FETCH_HEAD
           gclient sync --nohooks --with_branch_heads --with_tags
+          gclient runhooks
+
+      - name: Install Chromium Android system dependencies
+        run: |
+          cd "$GITHUB_WORKSPACE/chromium/src"
+          sudo ./build/install-build-deps.sh --no-prompt --android
       - name: Overlay Kiwi source
         run: |
           rsync -a --exclude='.git/' --exclude='.github/' --exclude='.build/' "$GITHUB_WORKSPACE/kiwi-overlay/" "$GITHUB_WORKSPACE/chromium/src/"
