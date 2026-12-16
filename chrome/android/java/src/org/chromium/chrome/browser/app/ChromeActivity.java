@@ -25,6 +25,7 @@ import android.util.Pair;
 import android.util.TypedValue;
 import android.view.Display.Mode;
 import android.view.MenuItem;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewStub;
@@ -1265,8 +1266,28 @@ public abstract class ChromeActivity<C extends ChromeActivityComponent>
         return mLastPictureInPictureModeForTesting;
     }
 
+    // Explicitly end any gesture still in flight before the activity backgrounds.
+    // This prevents a partially delivered touch stream from surviving the WebContents
+    // visibility transition and delaying subsequent page input on resume.
+    private void cancelCompositorTouchSequence() {
+        if (!mCompositorViewHolderSupplier.hasValue()) return;
+
+        CompositorViewHolder compositorViewHolder = mCompositorViewHolderSupplier.get();
+        if (compositorViewHolder == null) return;
+
+        long eventTime = SystemClock.uptimeMillis();
+        MotionEvent cancelEvent = MotionEvent.obtain(
+                eventTime, eventTime, MotionEvent.ACTION_CANCEL, 0f, 0f, 0);
+        try {
+            compositorViewHolder.dispatchTouchEvent(cancelEvent);
+        } finally {
+            cancelEvent.recycle();
+        }
+    }
+
     @Override
     public void onPauseWithNative() {
+        cancelCompositorTouchSequence();
         RecordUserAction.record("MobileGoToBackground");
         Tab tab = getActivityTab();
         if (tab != null) getTabContentManager().cacheTabThumbnail(tab);
