@@ -6,6 +6,9 @@ on:
   pull_request:
     branches:
       - kiwi
+  push:
+    branches:
+      - kiwi
   workflow_dispatch:
 
 concurrency: build_test_apk
@@ -44,7 +47,7 @@ jobs:
         with:
           tag_name: ${{ github.run_id }}
           release_name: Test build ${{ github.run_id }} initiated by ${{ github.actor }}
-          draft: true
+          draft: false
           prerelease: true
           body: |
             This is a test build initiated by ${{ github.actor }}.
