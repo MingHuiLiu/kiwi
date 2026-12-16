@@ -43,7 +43,13 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y git python3 python-is-python3 curl file lsb-release sudo pkg-config zip unzip openjdk-17-jdk libnss3-tools ccache rsync xz-utils
+          sudo apt-get install -y git python3 python-is-python3 curl file lsb-release sudo pkg-config zip unzip openjdk-11-jdk libnss3-tools ccache rsync xz-utils
+      - name: Select Chromium-compatible JDK 11
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+
       - name: Install depot_tools
         run: |
           git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
