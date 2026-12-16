@@ -705,6 +705,13 @@ public class AppMenuPropertiesDelegateImpl implements AppMenuPropertiesDelegate 
                 disableProxyMenu.setVisible(false);
         }
 
+        // Show the reader-mode entry on normal web pages, and keep its preferences
+        // entry available only while viewing distilled content.
+        if (menu.findItem(R.id.reader_mode_id) != null) {
+            menu.findItem(R.id.reader_mode_id)
+                    .setVisible(isCurrentTabNotNull && shouldShowReaderMode(currentTab));
+        }
+
         // Only display reader mode settings menu option if the current page is in reader mode.
         if (menu.findItem(R.id.reader_mode_prefs_id) != null)
         menu.findItem(R.id.reader_mode_prefs_id)
@@ -749,9 +756,9 @@ public class AppMenuPropertiesDelegateImpl implements AppMenuPropertiesDelegate 
         for (int i = 0; i < menu.size(); ++i) {
             MenuItem item = menu.getItem(i);
             if (!shouldShowIconBeforeItem()) {
-                // Remove icons for menu items except the reader mode prefs and the update menu
-                // item.
-                if (item.getItemId() != R.id.reader_mode_prefs_id
+                // Keep icons for both reader-mode actions and the update menu item.
+                if (item.getItemId() != R.id.reader_mode_id
+                        && item.getItemId() != R.id.reader_mode_prefs_id
                         && item.getItemId() != R.id.update_menu_id) {
                     item.setIcon(null);
                 }
@@ -866,6 +873,23 @@ public class AppMenuPropertiesDelegateImpl implements AppMenuPropertiesDelegate 
                 adblockMenuLabel.setIcon(R.drawable.ic_adblock_off);
             }
        }
+    }
+
+    /**
+     * @param currentTab The currentTab for which the app menu is showing.
+     * @return Whether the reader mode entry should be displayed.
+     */
+    @VisibleForTesting(otherwise = VisibleForTesting.PROTECTED)
+    public boolean shouldShowReaderMode(@NonNull Tab currentTab) {
+        if (currentTab.getUrl() == null || currentTab.getWebContents() == null
+                || currentTab.isNativePage()) {
+            return false;
+        }
+
+        String url = currentTab.getUrl().getSpec();
+        boolean isWebUrl = url.startsWith(UrlConstants.HTTP_URL_PREFIX)
+                || url.startsWith(UrlConstants.HTTPS_URL_PREFIX);
+        return isWebUrl && !DomDistillerUrlUtils.isDistilledPage(currentTab.getUrl());
     }
 
     /**

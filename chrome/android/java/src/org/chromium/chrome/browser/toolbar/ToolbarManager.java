@@ -29,6 +29,7 @@ import com.google.android.material.appbar.AppBarLayout;
 
 import org.chromium.base.Callback;
 import org.chromium.base.CallbackController;
+import org.chromium.base.ObserverList;
 import org.chromium.base.TraceEvent;
 import org.chromium.base.jank_tracker.JankTracker;
 import org.chromium.base.supplier.ObservableSupplier;
@@ -56,6 +57,8 @@ import org.chromium.chrome.browser.compositor.layouts.content.TabContentManager;
 import org.chromium.chrome.browser.crash.ChromePureJavaExceptionReporter;
 import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbar;
 import org.chromium.chrome.browser.dom_distiller.DomDistillerTabUtils;
+import org.chromium.chrome.browser.dom_distiller.ReaderModeManager;
+import org.chromium.chrome.browser.dom_distiller.TabDistillabilityProvider;
 import org.chromium.chrome.browser.download.DownloadUtils;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.feed.FeedFeatures;
@@ -113,6 +116,7 @@ import org.chromium.chrome.browser.theme.ThemeColorProvider;
 import org.chromium.chrome.browser.theme.ThemeColorProvider.ThemeColorObserver;
 import org.chromium.chrome.browser.theme.ThemeColorProvider.TintObserver;
 import org.chromium.chrome.browser.theme.TopUiThemeColorProvider;
+import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarFeatures.AdaptiveToolbarButtonVariant;
 import org.chromium.chrome.browser.toolbar.bottom.BottomControlsCoordinator;
 import org.chromium.chrome.browser.toolbar.bottom.ScrollingBottomViewResourceFrameLayout;
 import org.chromium.chrome.browser.toolbar.load_progress.LoadProgressCoordinator;
@@ -152,6 +156,7 @@ import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.browser_ui.widget.highlight.ViewHighlighter.HighlightParams;
 import org.chromium.components.browser_ui.widget.highlight.ViewHighlighter.HighlightShape;
 import org.chromium.components.browser_ui.widget.scrim.ScrimCoordinator;
+import org.chromium.components.dom_distiller.core.DomDistillerUrlUtils;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.feature_engagement.FeatureConstants;
@@ -214,6 +219,7 @@ public class ToolbarManager implements UrlFocusChangeListener, ThemeColorObserve
     private ObservableSupplier<TabModelSelector> mTabModelSelectorSupplier;
     private ActivityTabProvider.ActivityTabTabObserver mActivityTabTabObserver;
     private final ActivityTabProvider mActivityTabProvider;
+    private ReaderModeButtonDataProvider mReaderModeButtonDataProvider;
     private final LocationBarModel mLocationBarModel;
     private ObservableSupplier<BookmarkBridge> mBookmarkBridgeSupplier;
     private final Callback<BookmarkBridge> mBookmarkBridgeSupplierObserver;
@@ -595,7 +601,14 @@ public class ToolbarManager implements UrlFocusChangeListener, ThemeColorObserve
                             /*isBackground=*/false,
                             /*incognito=*/false, startSurfaceParentTabSupplier.get());
                 });
-        mToolbar = createTopToolbarCoordinator(controlContainer, toolbarLayout, buttonDataProviders,
+        List<ButtonDataProvider> toolbarButtonDataProviders = buttonDataProviders;
+        if (!isCustomTab) {
+            mReaderModeButtonDataProvider = new ReaderModeButtonDataProvider();
+            toolbarButtonDataProviders = new java.util.ArrayList<>(buttonDataProviders);
+            // Reader mode takes precedence over the adaptive button only on article pages.
+            toolbarButtonDataProviders.add(0, mReaderModeButtonDataProvider);
+        }
+        mToolbar = createTopToolbarCoordinator(controlContainer, toolbarLayout, toolbarButtonDataProviders,
                 browsingModeThemeColorProvider, mCompositorViewHolder.getInvalidator(),
                 identityDiscController, isGridTabSwitcherEnabled, isTabletGtsPolishEnabled,
                 isTabToGtsAnimationEnabled, mIsStartSurfaceEnabled,
@@ -1469,6 +1482,10 @@ public class ToolbarManager implements UrlFocusChangeListener, ThemeColorObserve
 
         mToolbar.removeUrlExpansionObserver(mStatusBarColorController);
         mToolbar.destroy();
+        if (mReaderModeButtonDataProvider != null) {
+            mReaderModeButtonDataProvider.destroy();
+            mReaderModeButtonDataProvider = null;
+        }
 
         if (mTabObserver != null) {
             Tab currentTab = mLocationBarModel.getTab();
@@ -2072,5 +2089,214 @@ public class ToolbarManager implements UrlFocusChangeListener, ThemeColorObserve
     @VisibleForTesting
     public ToolbarTabController getToolbarTabControllerForTesting() {
         return mToolbarTabController;
+    }
+
+    /**
+     * Adds a Safari-style reader-mode action to the optional toolbar slot when the current page
+     * has been identified as a readable article.
+     */
+    private final class ReaderModeButtonDataProvider
+            implements ButtonDataProvider, TabDistillabilityProvider.DistillabilityObserver {
+        private final ObserverList<ButtonDataProvider.ButtonDataObserver> mObservers =
+                new ObserverList<>();
+        private final ButtonDataImpl mButtonData;
+        private final ActivityTabProvider.ActivityTabTabObserver mTabObserver;
+
+        private @Nullable Tab mObservedTab;
+        private @Nullable TabDistillabilityProvider mDistillabilityProvider;
+        private @Nullable GURL mObservedUrl;
+        private boolean mIsDistillabilityKnown;
+        private boolean mIsDistillable;
+        private boolean mIsMobileOptimized;
+        private boolean mIsDestroyed;
+
+        ReaderModeButtonDataProvider() {
+            mButtonData = new ButtonDataImpl(false,
+                    mActivity.getDrawable(R.drawable.reader_mode_prefs_icon),
+                    this::openReaderMode, R.string.menu_reader_mode_open,
+                    /* supportsTinting= */ true, /* iphCommandBuilder= */ null,
+                    /* isEnabled= */ false, AdaptiveToolbarButtonVariant.UNKNOWN);
+
+            mTabObserver = new ActivityTabProvider.ActivityTabTabObserver(
+                    mActivityTabProvider, /* shouldTrigger= */ true) {
+                @Override
+                protected void onObservingDifferentTab(Tab tab, boolean hint) {
+                    observeTab(tab);
+                }
+
+                @Override
+                public void onPageLoadStarted(Tab tab, GURL url) {
+                    if (tab == mObservedTab) resetForNavigation(url);
+                }
+
+                @Override
+                public void onLoadStarted(Tab tab, boolean toDifferentDocument) {
+                    if (tab == mObservedTab && toDifferentDocument) {
+                        resetForNavigation(tab.getUrl());
+                    }
+                }
+
+                @Override
+                public void onPageLoadFinished(Tab tab, GURL url) {
+                    if (tab == mObservedTab) refreshFromProvider();
+                }
+
+                @Override
+                public void onUrlUpdated(Tab tab) {
+                    if (tab == mObservedTab && !sameUrl(mObservedUrl, tab.getUrl())) {
+                        resetForNavigation(tab.getUrl());
+                    }
+                }
+
+                @Override
+                public void onContentChanged(Tab tab) {
+                    if (tab == mObservedTab) resetForNavigation(tab.getUrl());
+                }
+            };
+        }
+
+        private void observeTab(@Nullable Tab tab) {
+            if (mDistillabilityProvider != null) {
+                mDistillabilityProvider.removeObserver(this);
+            }
+
+            mObservedTab = tab;
+            mObservedUrl = tab == null ? null : tab.getUrl();
+            mDistillabilityProvider =
+                    tab == null ? null : TabDistillabilityProvider.get(tab);
+            mIsDistillabilityKnown = false;
+            mIsDistillable = false;
+            mIsMobileOptimized = false;
+
+            if (mDistillabilityProvider != null) {
+                mDistillabilityProvider.addObserver(this);
+                refreshFromProvider();
+            } else {
+                updateButtonData(false);
+            }
+        }
+
+        private void resetForNavigation(@Nullable GURL url) {
+            mObservedUrl = url;
+            mIsDistillabilityKnown = false;
+            mIsDistillable = false;
+            mIsMobileOptimized = false;
+            updateButtonData(false);
+        }
+
+        private boolean sameUrl(@Nullable GURL first, @Nullable GURL second) {
+            if (first == null || second == null) return first == second;
+            return first.getSpec().equals(second.getSpec());
+        }
+
+        private void refreshFromProvider() {
+            if (mObservedTab == null || mDistillabilityProvider == null
+                    || !mDistillabilityProvider.isDistillabilityDetermined()
+                    || !sameUrl(mObservedUrl, mObservedTab.getUrl())) {
+                mIsDistillabilityKnown = false;
+                mIsDistillable = false;
+                mIsMobileOptimized = false;
+                updateButtonData(false);
+                return;
+            }
+
+            mIsDistillabilityKnown = true;
+            mIsDistillable = mDistillabilityProvider.isDistillable();
+            mIsMobileOptimized = mDistillabilityProvider.isMobileOptimized();
+            updateButtonData(isReaderModeAvailable(mObservedTab));
+        }
+
+        @Override
+        public void onIsPageDistillableResult(
+                Tab tab, boolean isDistillable, boolean isLast, boolean isMobileOptimized) {
+            if (mIsDestroyed || tab != mObservedTab
+                    || !sameUrl(mObservedUrl, tab.getUrl())) {
+                return;
+            }
+
+            mIsDistillabilityKnown = true;
+            mIsDistillable = isDistillable;
+            mIsMobileOptimized = isMobileOptimized;
+            updateButtonData(isReaderModeAvailable(tab));
+        }
+
+        private boolean isReaderModeAvailable(@Nullable Tab tab) {
+            if (mIsDestroyed || tab == null || tab != mObservedTab
+                    || tab.getWebContents() == null || tab.getUrl() == null
+                    || tab.isNativePage() || !mIsDistillabilityKnown || !mIsDistillable
+                    || !sameUrl(mObservedUrl, tab.getUrl())) {
+                return false;
+            }
+
+            if (tab.getWebContents().isLoading()) return false;
+
+            String url = tab.getUrl().getSpec();
+            if (!url.startsWith(UrlConstants.HTTP_URL_PREFIX)
+                    && !url.startsWith(UrlConstants.HTTPS_URL_PREFIX)) {
+                return false;
+            }
+
+            if (DomDistillerUrlUtils.isDistilledPage(tab.getUrl())) return false;
+            if (mIsMobileOptimized && DomDistillerTabUtils.shouldExcludeMobileFriendly(tab)) {
+                return false;
+            }
+            return ReaderModeManager.isEnabled();
+        }
+
+        private void updateButtonData(boolean canShow) {
+            boolean changed = mButtonData.canShow() != canShow
+                    || mButtonData.isEnabled() != canShow;
+            mButtonData.setCanShow(canShow);
+            mButtonData.setEnabled(canShow);
+            if (!changed) return;
+
+            for (ButtonDataProvider.ButtonDataObserver observer : mObservers) {
+                observer.buttonDataChanged(canShow);
+            }
+        }
+
+        private void openReaderMode(View view) {
+            Tab tab = mActivityTabProvider.get();
+            if (tab == null || tab.getWebContents() == null) return;
+
+            ReaderModeManager readerModeManager =
+                    tab.getUserDataHost().getUserData(ReaderModeManager.USER_DATA_KEY);
+            if (readerModeManager != null) {
+                readerModeManager.activateReaderMode();
+            } else {
+                DomDistillerTabUtils.distillCurrentPageAndView(tab.getWebContents());
+            }
+        }
+
+        @Override
+        public void addObserver(ButtonDataProvider.ButtonDataObserver observer) {
+            mObservers.addObserver(observer);
+        }
+
+        @Override
+        public void removeObserver(ButtonDataProvider.ButtonDataObserver observer) {
+            mObservers.removeObserver(observer);
+        }
+
+        @Override
+        public ButtonData get(@Nullable Tab tab) {
+            boolean canShow = isReaderModeAvailable(tab);
+            mButtonData.setCanShow(canShow);
+            mButtonData.setEnabled(canShow);
+            return mButtonData;
+        }
+
+        @Override
+        public void destroy() {
+            if (mIsDestroyed) return;
+            mIsDestroyed = true;
+            mTabObserver.destroy();
+            if (mDistillabilityProvider != null) {
+                mDistillabilityProvider.removeObserver(this);
+                mDistillabilityProvider = null;
+            }
+            mObservedTab = null;
+            mObservers.clear();
+        }
     }
 }
