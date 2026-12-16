@@ -1,68 +1,119 @@
-# Build APKs for Kiwi Browser Next
-name: 'Any branch: Build APK'
-
-# Controls when the action will run. Triggers the workflow on pull request events or manual trigger
+name: Build Kiwi Android APK (independent)
 on:
-  pull_request:
-    branches:
-      - kiwi
-  push:
-    branches:
-      - kiwi
   workflow_dispatch:
-
-concurrency: build_test_apk
-
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+  push:
+    branches: [kiwi]
+    paths-ignore: ["**/*.md", ".github/ISSUE_TEMPLATE/**"]
+permissions:
+  contents: write
+concurrency:
+  group: kiwi-android-release
+  cancel-in-progress: false
 jobs:
   build:
-    # The type of runner that the job will run on
-    runs-on: ubuntu-latest
-
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
     steps:
-      - name: Get branch name
-        id: branch-name
-        uses: tj-actions/branch-names@v4.8
-    
-      - name: Building APK (if manually triggered)
-        if: github.event_name != 'pull_request'
-        run: curl --http1.0 --no-buffer -s 'http://longbuild.find.kiwi/build_apk.php?build_key=${{ secrets.BUILD_KEY }}&git_user=${{ github.repository_owner }}&git_repository=${{ github.event.repository.name }}&git_runid=${{ github.run_id }}&git_branch=${{ steps.branch-name.outputs.current_branch }}'
-
-      # Variables are from: https://docs.github.com/en/developers/webhooks-and-events/webhooks/webhook-events-and-payloads#pullrequestevent
-      # and https://docs.github.com/en/rest/reference/pulls
-      - name: Building APK (if pull request)
-        if: github.event_name == 'pull_request'
-        run: curl --http1.0 --no-buffer -s 'http://longbuild.find.kiwi/build_apk.php?build_key=${{ secrets.BUILD_KEY }}&git_user=${{ github.event.pull_request.head.repo.owner.login }}&git_repository=${{ github.event.pull_request.head.repo.name }}&git_runid=${{ github.run_id }}&git_branch=${{ github.event.pull_request.head.ref }}'
-
-      - name: Downloading APK
-        if: github.event_name != 'pull_request'
-        run: wget -q 'https://build.find.kiwi/apks/${{ github.run_id }}/out.apk'
-
-      - name: Creating release
-        if: github.event_name != 'pull_request'
-        id: create_release
-        uses: actions/create-release@v1.1.4
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Checkout Kiwi overlay
+        uses: actions/checkout@v4
         with:
-          tag_name: ${{ github.run_id }}
-          release_name: Test build ${{ github.run_id }} initiated by ${{ github.actor }}
-          draft: false
+          ref: ${{ github.sha }}
+          path: kiwi-overlay
+          fetch-depth: 1
+      - name: Require persistent signing identity
+        env:
+          SIGNING_KEYSTORE: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$SIGNING_KEYSTORE" || -z "$SIGNING_PASSWORD" || -z "$SIGNING_ALIAS" ]]; then
+            echo "::error::Missing persistent signing secrets. Configure ANDROID_SIGNING_KEYSTORE_BASE64, ANDROID_SIGNING_KEYSTORE_PASSWORD and ANDROID_SIGNING_KEY_ALIAS. Reuse this keystore for every update."
+            exit 1
+          fi
+      - name: Expand runner disk
+        uses: easimon/maximize-build-space@v10
+        with:
+          root-reserve-mb: 2048
+          swap-size-mb: 8192
+          remove-dotnet: 'true'
+          remove-android: 'false'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git python3 python-is-python3 curl file lsb-release sudo pkg-config zip unzip openjdk-17-jdk libnss3-tools ccache rsync xz-utils
+      - name: Install depot_tools
+        run: |
+          git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
+          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
+          echo "DEPOT_TOOLS_UPDATE=0" >> "$GITHUB_ENV"
+      - name: Fetch matching Chromium source and dependencies
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/chromium"
+          cd "$GITHUB_WORKSPACE/chromium"
+          fetch --nohooks android
+          git fetch https://chromium.googlesource.com/chromium/src.git 105.0.5195.24
+          git checkout FETCH_HEAD
+          gclient sync --nohooks --with_branch_heads --with_tags
+      - name: Overlay Kiwi source
+        run: |
+          rsync -a --exclude='.git/' --exclude='.github/' --exclude='.build/' "$GITHUB_WORKSPACE/kiwi-overlay/" "$GITHUB_WORKSPACE/chromium/src/"
+      - name: Configure stable Android identity and version
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/chromium/src"
+          mkdir -p out/arm64
+          cp "$GITHUB_WORKSPACE/kiwi-overlay/.build/production_build_reference/args.gn" out/arm64/args.gn
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p = Path("out/arm64/args.gn")
+          s = p.read_text()
+          version_code = 100000 + int(os.environ["BUILD_NUMBER"])
+          s = s.replace('android_default_version_code = "1"', f'android_default_version_code = "{version_code}"')
+          s = s.replace('android_default_version_name = "Git"', f'android_default_version_name = "105.0.5195.33+{os.environ["BUILD_NUMBER"]}"')
+          s = s.replace('android_keystore_path = "../../keystore.jks"', 'android_keystore_path = ""')
+          p.write_text(s)
+          PY
+          gn gen out/arm64
+      - name: Build arm64 APK
+        run: |
+          cd "$GITHUB_WORKSPACE/chromium/src"
+          autoninja -C out/arm64 -j2 chrome_public_apk
+      - name: Sign APK with persistent release key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/chromium/src"
+          echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/kiwi-release.jks"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n1)"
+          APK="$(find out/arm64 -type f \( -name 'ChromePublic.apk' -o -name 'chrome_public.apk' \) | head -n1)"
+          test -n "$APK"
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" "$RUNNER_TEMP/kiwi-aligned.apk"
+          "$BUILD_TOOLS/apksigner" sign --ks "$RUNNER_TEMP/kiwi-release.jks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:STORE_PASSWORD --out "$GITHUB_WORKSPACE/KiwiBrowser-arm64.apk" "$RUNNER_TEMP/kiwi-aligned.apk"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$GITHUB_WORKSPACE/KiwiBrowser-arm64.apk"
+          rm -f "$RUNNER_TEMP/kiwi-release.jks"
+      - name: Publish versioned GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: kiwi-105.0.5195.33-build.${{ github.run_number }}
+          name: Kiwi 105.0.5195.33 build ${{ github.run_number }}
           prerelease: true
-          body: |
-            This is a test build initiated by ${{ github.actor }}.
-
-      - name: Uploading test apk (arm64)
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-release-asset@v1
+          generate_release_notes: true
+          files: KiwiBrowser-arm64.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
         with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ./out.apk
-          asset_name: ${{ github.repository_owner }}.${{ github.event.repository.name }}.${{ steps.branch-name.outputs.current_branch }}.${{ github.run_id }}-unofficial-arm64.apk
-          asset_content_type: application/vnd.android.package-archive
-
-      - name: Displaying download link
-        run: echo "Build can be downloaded at https://build.find.kiwi/apks/${{ github.run_id }}/out.apk"
-
+          name: KiwiBrowser-arm64-${{ github.run_number }}
+          path: KiwiBrowser-arm64.apk
+          retention-days: 30
